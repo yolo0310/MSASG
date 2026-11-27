@@ -302,7 +302,7 @@ class HSI_MSI_Data2(data.Dataset):
                     close_mat_data(mat_data, data_format)
                     continue
 
-                img = img.astype(np.float32)
+                img = np.asarray(img, dtype=np.float32)
 
                 # ===== Harvard 维度修正 =====
                 if img.ndim == 3 and img.shape[0] <= 50:
@@ -352,7 +352,7 @@ class HSI_MSI_Data2(data.Dataset):
                         close_mat_data(mat_data, data_format)
                         continue
 
-                    img = img.astype(np.float32)
+                    img = np.asarray(img, dtype=np.float32)
 
                     # ===== 适配 Harvard =====
                     if img.ndim == 3 and img.shape[0] < img.shape[-1]:

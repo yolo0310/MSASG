@@ -21,19 +21,25 @@ from my_net import UDoubleTransformerCP3
 os.environ['KMP_DUPLICATE_LIB_OK'] = 'True'
 
 parser = argparse.ArgumentParser(description="Spectral Recovery Toolbox")
-parser.add_argument("--dataset", type=str, default='icvl', help='train dataset name')
-parser.add_argument("--train_data_path", type=str, default='/home/featurize/data/icvl/train', help='train data path for RGB/HSI_A')
-parser.add_argument("--aux_data_path", type=str, default='/home/featurize/data/icvl/auxdata', help='auxiliary HSI_B path')
-parser.add_argument("--val_data_path", type=str, default='/home/featurize/data/icvl/valida', help='val data path')
-parser.add_argument("--test_data_path", type=str, default='/home/featurize/data/icvl/test', help='test data path')
+parser.add_argument("--dataset", type=str, default='CAVE', help='train dataset name')
+parser.add_argument("--train_data_path", type=str, default='dataset/CAVE/train', help='train data path for RGB/HSI_A')
+parser.add_argument("--aux_data_path", type=str, default='dataset/CAVE/auxdata', help='auxiliary HSI_B path')
+parser.add_argument("--val_data_path", type=str, default='dataset/CAVE/valida', help='val data path')
+parser.add_argument("--test_data_path", type=str, default='dataset/CAVE/test', help='test data path')
 parser.add_argument("--batch_size", type=int, default=32, help="batch size")
-parser.add_argument("--epoch", type=int, default=200, help="number of epochs")
-parser.add_argument("--init_lr", type=float, default=4e-4, help="initial learning rate")
+parser.add_argument("--epoch", type=int, default=1000, help="number of epochs")
+parser.add_argument("--init_lr", type=float, default=1e-4, help="initial learning rate")
 parser.add_argument("--out_path", type=str, default='save_model', help='path log files')
 parser.add_argument("--patch_size", type=int, default=64, help="patch size")
 parser.add_argument("--stride", type=int, default=32, help="stride")
 parser.add_argument("--gpu_id", type=str, default='0', help='gpu id')
+parser.add_argument("--seed", type=int, default=42, help="random seed")
 opt = parser.parse_args()
+if opt.patch_size < 16 or opt.patch_size % 16 or not 1 <= opt.stride <= opt.patch_size:
+    parser.error("patch_size must be a positive multiple of 16 and 1 <= stride <= patch_size")
+random.seed(opt.seed)
+np.random.seed(opt.seed)
+torch.manual_seed(opt.seed)
 
 os.environ["CUDA_DEVICE_ORDER"] = 'PCI_BUS_ID'
 os.environ["CUDA_VISIBLE_DEVICES"] = opt.gpu_id
@@ -48,7 +54,7 @@ save_path4 = os.path.join(save_path, 'psnr'); os.makedirs(save_path4, exist_ok=T
 print("文件夹创建完毕")
 
 # 创建记录csv
-pd.DataFrame(columns=['epoch','lr','train_loss','val_loss','val_rmse','val_psnr','val_sam']).to_csv(os.path.join(save_path,'val_result_record.csv'),index=False)
+pd.DataFrame(columns=['epoch','lr','train_loss','val_loss','val_rmse','val_psnr','val_sam','val_ergas','val_ssim','val_uiqi']).to_csv(os.path.join(save_path,'val_result_record.csv'),index=False)
 pd.DataFrame(columns=['epoch','lr','train_loss','test_loss','test_rmse','test_psnr','test_sam']).to_csv(os.path.join(save_path,'test_result_record.csv'),index=False)
 
 def create_F2():
@@ -76,7 +82,7 @@ R = create_F2()
 R2 = torch.Tensor(R).cuda()
 R_inv = torch.Tensor(np.linalg.pinv(R))
 
-LR = 1e-4
+LR = opt.init_lr
 init_lr2 = 2e-4
 init_lr1 = init_lr2/10
 
@@ -86,21 +92,18 @@ val_loss_optimal = 1
 psnr_optimal = 35
 decay_power = 1.5
 
-num = 30
-max_iteration = math.ceil(((512 - opt.patch_size) // opt.stride + 1) ** 2 * num / opt.batch_size) * opt.epoch
-warm_iter = math.floor(max_iteration / 40)
-print("max_iteration:", max_iteration)
 
 # ------------------- 数据集 -------------------
-train_data = HSI_MSI_Data2(opt.train_data_path, R, opt.patch_size, opt.stride, num=30, aux_path=opt.aux_data_path)
+train_data = HSI_MSI_Data2(opt.train_data_path, R, opt.patch_size, opt.stride, num=sum(f.endswith('.mat') for f in os.listdir(opt.train_data_path)), aux_path=opt.aux_data_path)
 train_loader = data.DataLoader(dataset=train_data, batch_size=opt.batch_size, shuffle=True)
+max_iteration = len(train_loader) * opt.epoch
 
 val_files = sorted([f for f in os.listdir(opt.val_data_path) if f.endswith('.mat')])
 test_files = sorted([f for f in os.listdir(opt.test_data_path) if f.endswith('.mat')])
 print("数据切割完毕")
 
 # ------------------- 模型 -------------------
-cnn = UDoubleTransformerCP3(3, 64, 64, 32, 31, 4, 1, 3).cuda()
+cnn = UDoubleTransformerCP3(3, opt.patch_size, opt.patch_size, 32, 31, 4, 1, 3).cuda()
 optimizer = torch.optim.Adam(cnn.parameters(), lr=LR, betas=(0.9,0.999), eps=1e-08, weight_decay=0)
 scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, max_iteration, eta_min=1e-6)
 
@@ -125,7 +128,6 @@ def validate(data_path, files, aux_data_path):
     ERGAS = AverageMeter()
     SSIM = AverageMeter()
     UIQI = AverageMeter()
-    Q2N = AverageMeter()
     val_loss = AverageMeter()
 
     aux_hsi_b_files = sorted([f for f in os.listdir(aux_data_path) if f.endswith('.mat')])
@@ -140,6 +142,9 @@ def validate(data_path, files, aux_data_path):
             if hsi_data.ndim == 3 and hsi_data.shape[0] > hsi_data.shape[2]: # HxWxD
                 hsi_data = np.transpose(hsi_data, (2, 0, 1))
             
+            hsi_data = hsi_data.astype(np.float32)
+            hsi_data /= hsi_data.max() + 1e-6
+
             # 从 HSI 数据中提取 patch
             for i in range(0, hsi_data.shape[1] - opt.patch_size + 1, opt.stride):
                 for j in range(0, hsi_data.shape[2] - opt.patch_size + 1, opt.stride):
@@ -148,11 +153,8 @@ def validate(data_path, files, aux_data_path):
         close_mat_data(mat_data, data_format)
 
     if not aux_hsi_b_patches:
-        print("警告: 未能从辅助验证路径加载任何 HSI_B 数据。将使用零张量作为辅助输入。")
-        # 创建一个零张量作为备用辅助输入
-        dummy_hsi_b_patch = np.zeros((opt.hsi_in_c, opt.patch_size, opt.patch_size), dtype=np.float32)
-        aux_hsi_b_patches.append(dummy_hsi_b_patch)
-    
+        raise ValueError(f'No usable auxiliary HSI patches in {aux_data_path}')
+
     with torch.no_grad():
         for filename in files:
             file_path = os.path.join(data_path, filename)
@@ -178,7 +180,7 @@ def validate(data_path, files, aux_data_path):
             hsi_b_patch = random.choice(aux_hsi_b_patches)
             hsi_b_patch = torch.Tensor(np.expand_dims(hsi_b_patch, 0)).cuda()
 
-            prediction = reconstruction(cnn, R2, R_inv, msi, opt.patch_size, 32, hsi_b_patch)
+            prediction = reconstruction(cnn, R2, R_inv, msi, opt.patch_size, opt.stride, hsi_b_patch)
             loss = loss_func(prediction.unsqueeze(0), hsi_tensor)
             val_loss.update(loss.item())
 
@@ -195,10 +197,11 @@ def validate(data_path, files, aux_data_path):
             SAM.update(sam.item())
 
             # ===== 新增指标 =====
-            ERGAS.update(metrics.ergas(Fuse, GT))
-            SSIM.update(metrics.ssim(Fuse, GT))
-            UIQI.update(metrics.uiqi(Fuse, GT))
-            Q2N.update(metrics.Q2n(Fuse, GT))
+            pred_hwc = np.moveaxis(Fuse, 0, -1)
+            gt_hwc = np.moveaxis(GT, 0, -1)
+            ERGAS.update(metrics.ergas(pred_hwc, gt_hwc))
+            SSIM.update(metrics.ssim(pred_hwc, gt_hwc, dynamic_range=1))
+            UIQI.update(metrics.qindex(pred_hwc, gt_hwc))
 
     return {
         'loss': val_loss.avg,
@@ -208,7 +211,6 @@ def validate(data_path, files, aux_data_path):
         'ERGAS': ERGAS.avg,
         'SSIM': SSIM.avg,
         'UIQI': UIQI.avg,
-        'Q2n': Q2N.avg
     }
 
 # ------------------- 训练循环（每50轮验证一次） -------------------
@@ -222,14 +224,6 @@ for epoch in range(opt.epoch):
 
     for epoch_step, (hsi_a, rgb_a, hsi_b) in enumerate(tbar):
 
-        # 更新学习率
-        # warm_lr_scheduler(
-        #    optimizer, init_lr1, init_lr2, warm_iter, step,
-        #    lr_decay_iter=1, max_iter=max_iteration, power=decay_power
-        #)
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-            optimizer, T_max=max_iteration, eta_min=1e-6
-        )
         step += 1
 
         lr = optimizer.param_groups[0]['lr']
@@ -256,7 +250,7 @@ for epoch in range(opt.epoch):
         )
 
     # ------------------- 每50轮进行一次验证 -------------------
-    if (epoch + 1) % 50 == 0:
+    if (epoch + 1) % 50 == 0 or epoch + 1 == opt.epoch:
         print("\n开始验证...")
 
         metrics_val = validate(opt.val_data_path, val_files, opt.aux_data_path)
@@ -288,7 +282,6 @@ for epoch in range(opt.epoch):
             metrics_val['ERGAS'],
             metrics_val['SSIM'],
             metrics_val['UIQI'],
-            metrics_val['Q2n']
         ]
 
         pd.DataFrame([val_list]).to_csv(
@@ -306,5 +299,6 @@ for epoch in range(opt.epoch):
             f"\nERGAS:{metrics_val['ERGAS']:.6f}"
             f"\nSSIM:{metrics_val['SSIM']:.6f}"
             f"\nUIQI:{metrics_val['UIQI']:.6f}"
-            f"\nQ2n:{metrics_val['Q2n']:.6f}"
         )
+
+save_checkpoint(save_path, opt.epoch, step, cnn, optimizer)
