@@ -26,7 +26,7 @@ dataset/CAVE/
   auxdata/   independent auxiliary scenes
 ```
 
-The manuscript CAVE protocol comprises 20 training, 5 validation, 5 test, and 2 auxiliary scenes. Exact reproduction requires the original scene identities in each folder. Keep the sets disjoint and use the same target split for every baseline. See [split documentation](splits/README.md) for the manuscript partition and manifest format.
+The manuscript CAVE protocol comprises 20 training, 5 validation, 5 test, and 2 auxiliary scenes. Exact reproduction requires the original scene identities in each folder. Keep the sets disjoint and use the same target split for every baseline. See [split documentation](splits/README.md) for the manifest format and repository-defined CAVE, Harvard, and NTIRE 2022 partitions, including the auxiliary scene lists.
 
 ## Train MSASG
 
